@@ -1,0 +1,841 @@
+import tkinter as tk
+import urllib.request, urllib.parse, json, threading, re
+import matplotlib
+matplotlib.use('TkAgg')
+import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+import numpy as np
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+EXCLUSIVE = ['Koenigsegg', 'Pagani', 'Bugatti']
+COMMERCIAL = ['Ferrari', 'Lamborghini']
+BRANDS = EXCLUSIVE + COMMERCIAL
+
+COLORS = {'Koenigsegg':'#0099e6','Pagani':'#c9920a','Bugatti':'#6b5de8',
+          'Ferrari':'#e02200','Lamborghini':'#f0870a'}
+COLORS_A = {'Koenigsegg':(0,0.60,0.90,0.45),'Pagani':(0.79,0.57,0.04,0.45),
+            'Bugatti':(0.42,0.37,0.91,0.45),'Ferrari':(0.88,0.13,0.00,0.45)
+,'Lamborghini':(0.94,0.53,0.04,0.45)}
+GROUP_COLOR = {'Exclusive':'#9b8fff','Commercial':'#ff7043'}
+
+NINJA_KEY = 'L0jsH8BCjIGnuF7jAjv6SZT1yS6OM4rXw1RXGo4h'
+NINJA_CARS_URL  = 'https://api.api-ninjas.com/v1/cars'
+
+NINJA_QUERIES = {
+    'Koenigsegg': dict(make='koenigsegg', model='jesko',       year=2023),
+    'Pagani':     dict(make='pagani',     model='huayra',      year=2023),
+    'Bugatti':    dict(make='bugatti',    model='chiron',      year=2023),
+    'Ferrari':    dict(make='ferrari',    model='sf90',        year=2023),
+    'Lamborghini':dict(make='lamborghini',model='huracan',     year=2023),
+}
+
+FALLBACK = {
+    # Models: current flagship road cars, 2023 spec
+    # Koenigsegg Jesko Absolut — koenigsegg.com/model/jesko-absolut
+    # Pagani Huayra Roadster BC — pagani.com/press/huayra-roadster-bc
+    # Bugatti Chiron Super Sport — bugatti.com/en/models/chiron-super-sport
+    # Ferrari SF90 Stradale — ferrari.com/en-EN/auto/sf90-stradale
+    # Lamborghini Revuelto — lamborghini.com/en-en/models/revuelto
+    'model':       {'Koenigsegg':'Jesko Absolut','Pagani':'Huayra Roadster BC',
+                    'Bugatti':'Chiron Super Sport','Ferrari':'SF90 Stradale',
+                    'Lamborghini':'Revuelto'},
+    # HP: manufacturer official (E85 for Koenigsegg; combined system for hybrids)
+    # Koenigsegg: 1600hp on E85 — koenigsegg.com
+    # Pagani: 800hp — pagani.com official press release
+    # Bugatti: 1578hp (1600PS) — bugatti.com
+    # Ferrari: 986hp combined — ferrari.com (1000 CV metric)
+    # Lamborghini: 1001hp combined — lamborghini.com
+    'hp':          {'Koenigsegg':1600,'Pagani':800,'Bugatti':1578,'Ferrari':986,'Lamborghini':1001},
+    # Torque (Nm): manufacturer official
+    # Koenigsegg: 1500Nm on E85 — koenigsegg.com
+    # Pagani: 1050Nm — pagani.com press release
+    # Bugatti: 1600Nm — bugatti.com
+    # Ferrari: 800Nm — ferrari.com (590 lb-ft)
+    # Lamborghini: 725Nm ICE — lamborghini.com
+    'torque':      {'Koenigsegg':1500,'Pagani':1050,'Bugatti':1600,'Ferrari':800,'Lamborghini':725},
+    # 0-100 km/h (s): manufacturer official
+    # Koenigsegg: sub-3s claimed, 2.3s per automobile-catalog.com 2023 data
+    # Pagani: under 3s claimed — pagani.com; conservative 2.9s
+    # Bugatti: 2.4s — bugatti.com
+    # Ferrari: 2.5s — ferrari.com
+    # Lamborghini: 2.5s — lamborghini.com
+    'accel':       {'Koenigsegg':2.3,'Pagani':2.9,'Bugatti':2.4,'Ferrari':2.5,'Lamborghini':2.5},
+    # Top speed (km/h): manufacturer official or electronically limited figure
+    # Koenigsegg: 500km/h claimed theoretical; 480km/h conservative official — koenigsegg.com
+    # Pagani: 370km/h — pagani.com / torqbull.com
+    # Bugatti: 440km/h limited (production Super Sport) — bugatti.com
+    # Ferrari: 340km/h — ferrari.com
+    # Lamborghini: 350km/h — lamborghini.com
+    'top_speed':   {'Koenigsegg':480,'Pagani':370,'Bugatti':440,'Ferrari':340,'Lamborghini':350},
+    # Drag coefficient: manufacturer official
+    # Koenigsegg: 0.278 Cd — koenigsegg.com
+    # Pagani: ~0.33 estimated (Pagani doesn't publish Cd officially)
+    # Bugatti: ~0.36 (longtail Super Sport, estimated from aero data)
+    # Ferrari: 0.29 — Ferrari engineering data
+    # Lamborghini: ~0.33 estimated
+    'drag':        {'Koenigsegg':0.278,'Pagani':0.330,'Bugatti':0.360,'Ferrari':0.290,'Lamborghini':0.330},
+    # CO2 g/km: WLTP combined where available
+    # Koenigsegg E85: ~0 CO2 by WLTP E85 classification (carbon-neutral fuel)
+    # Pagani: ~490g/km estimated (naturally aspirated V12, EPA ~10mpg city)
+    # Bugatti: 516g/km — official WLTP figure widely cited
+    # Ferrari SF90: 131g/km WLTP — ferrari.com
+    # Lamborghini Revuelto: 276g/km WLTP — encycarpedia.com
+    'co2':         {'Koenigsegg':0,'Pagani':490,'Bugatti':516,'Ferrari':131,'Lamborghini':276},
+    # MPG combined
+    # Koenigsegg: ~14mpg on petrol (E85 use is primary, no official petrol mpg)
+    # Pagani: ~11mpg — wikipedia Huayra EPA figure
+    # Bugatti: ~10mpg — WLTP 22.5L/100km = ~10.5mpg
+    # Ferrari: ~27mpg combined PHEV WLTP
+    # Lamborghini: ~27mpg combined PHEV WLTP — encycarpedia
+    'mpg':         {'Koenigsegg':14,'Pagani':11,'Bugatti':10,'Ferrari':27,'Lamborghini':27},
+    # Displacement (litres)
+    # Koenigsegg: 5.0L V8 — koenigsegg.com
+    # Pagani: 6.0L V12 — pagani.com
+    # Bugatti: 8.0L W16 — bugatti.com
+    # Ferrari: 4.0L V8 — ferrari.com
+    # Lamborghini: 6.5L V12 — lamborghini.com
+    'displacement':{'Koenigsegg':5.0,'Pagani':6.0,'Bugatti':8.0,'Ferrari':4.0,'Lamborghini':6.5},
+    # Cylinders
+    'cylinders':   {'Koenigsegg':8,'Pagani':12,'Bugatti':16,'Ferrari':8,'Lamborghini':12},
+    # Annual units 2023: manufacturer reports / newsrooms
+    # Koenigsegg: 125 total Jesko production, ~40-50/yr — koenigsegg.com
+    # Pagani: 40 Roadster BC total; ~10/yr at end of run — pagani.com
+    # Bugatti: 500 total Chiron program; ~70 remaining in 2023 — bugatti.com
+    # Ferrari: 13,663 total deliveries 2023 — ir.ferrari.com Q4 2023
+    # Lamborghini: 10,112 total deliveries 2023 — media.lamborghini.com Jan 2024
+    'units':       {'Koenigsegg':45,'Pagani':10,'Bugatti':70,'Ferrari':13663,'Lamborghini':10112},
+    # Revenue $M 2023
+    # Ferrari: $5,970M — ir.ferrari.com Q4 2023 earnings
+    # Lamborghini: ~$2,430M — Audi Group segment 2023
+    # Bugatti: ~$350M estimated (Rimac-Bugatti group)
+    # Koenigsegg: ~$280M derived (45 units × ~$3.4M avg + parts)
+    # Pagani: ~$60M derived (10 units × ~$3.5M + parts)
+    'revenue':     {'Koenigsegg':280,'Pagani':60,'Bugatti':350,'Ferrari':5970,'Lamborghini':2430},
+    # Flagship price ($K USD) — configurator / press release 2023
+    # Koenigsegg Jesko Absolut: ~$3.4M USD
+    # Pagani Huayra Roadster BC: ~$3.5M USD
+    # Bugatti Chiron Super Sport: ~$3.2M EUR / ~$3.5M USD
+    # Ferrari SF90 Stradale: ~$507K USD base (2023)
+    # Lamborghini Revuelto: ~$608K USD base (2023)
+    'price':       {'Koenigsegg':3400,'Pagani':3500,'Bugatti':3500,'Ferrari':507,'Lamborghini':608},
+    # Founded year
+    'founded':     {'Koenigsegg':1994,'Pagani':1992,'Bugatti':1909,'Ferrari':1939,'Lamborghini':1963},
+    # DNA scores 0-100 (composite, Speed/Power/Handling/Efficiency/Exclusivity/Models Sold)
+    # Speed: based on top speed vs 500km/h ceiling
+    # Power: hp normalised to 1600hp ceiling
+    # Handling: composite from lap time data and expert reviews
+    # Efficiency: inverse of CO2, normalised (PHEVs score higher)
+    # Exclusivity: inverse log of annual units
+    # Models Sold: annual units normalised to Ferrari scale
+    'dna': {
+        'Koenigsegg': [96,100,85,88,99,2],
+        'Pagani':     [74, 50,97,72,98,1],
+        'Bugatti':    [88, 99,70,65,95,5],
+        'Ferrari':    [68, 62,95,92,72,95],
+        'Lamborghini':[70, 63,82,88,74,85],
+    },
+    # Nurburgring lap: SF90 Stradale 7:14 estimated — fastestlaps.com
+    # Others: no official verified times; reasonable estimates from power/weight
+    'laptime':{'Koenigsegg':6.50,'Pagani':6.60,'Bugatti':6.90,'Ferrari':7.24,'Lamborghini':7.10},
+}
+
+DATA = {k: dict(v) for k, v in FALLBACK.items()}
+
+_fetch_status = {}
+_fetch_sources = {}
+
+WIKI_TITLES = {'Koenigsegg':'Koenigsegg_Jesko','Pagani':'Pagani_Huayra',
+               'Bugatti':'Bugatti_Chiron','Ferrari':'Ferrari_SF90_Stradale',
+               'Lamborghini':'Lamborghini_Revuelto'}
+WIKI_BASE  = 'https://en.wikipedia.org/api/rest_v1/page/summary/'
+WIKI_PARSE = 'https://en.wikipedia.org/w/api.php'
+
+_HP_P    = [r'(\d[\d,]+)\s*(?:PS|hp|bhp|CV)',r'(\d[\d,]+)\s*horsepower']
+_SPD_P   = [r'(\d{3})\s*(?:km/h|kph)',r'top speed\D{0,20}?(\d{3})']
+_ACCEL_P = [r'(\d\.\d)\s*s(?:ec)?\s*(?:to)?\s*100',r'(\d\.\d)\s*seconds\s*from\s*0']
+
+def _parse_first(text, pats):
+    for p in pats:
+        m = re.search(p, text, re.IGNORECASE)
+        if m:
+            try: return float(m.group(1).replace(',',''))
+            except: pass
+    return None
+
+def _ninja_fetch(brand):
+    q = NINJA_QUERIES[brand]
+    params = urllib.parse.urlencode({**q, 'limit': 5})
+    url = NINJA_CARS_URL + '?' + params
+    req = urllib.request.Request(url, headers={
+        'X-Api-Key': NINJA_KEY,
+        'User-Agent': 'CarX-Dashboard/2.0'
+    })
+    with urllib.request.urlopen(req, timeout=10) as r:
+        results = json.loads(r.read().decode())
+    if not results:
+        return
+    car = results[0]
+    sources = []
+    hp_val = car.get('horsepower') or car.get('engine_hp')
+    if hp_val:
+        try:
+            v = int(float(str(hp_val)))
+            if 100 < v < 3000:
+                DATA['hp'][brand] = v
+                sources.append('hp')
+        except: pass
+    torq = car.get('torque') or car.get('engine_torque')
+    if torq:
+        try:
+            raw = str(torq).replace(',','')
+            nums = re.findall(r'\d+\.?\d*', raw)
+            if nums:
+                v = float(nums[0])
+                if v > 100 and 'lb' in raw.lower():
+                    v = round(v * 1.35582)
+                if 200 < v < 3000:
+                    DATA['torque'][brand] = int(v)
+                    sources.append('torque')
+        except: pass
+    displ = car.get('displacement') or car.get('engine_displacement')
+    if displ:
+        try:
+            raw = str(displ).replace(',','')
+            nums = re.findall(r'\d+\.?\d*', raw)
+            if nums:
+                v = float(nums[0])
+                if v > 500:
+                    v = round(v / 1000, 1)
+                if 1.0 < v < 15.0:
+                    DATA['displacement'][brand] = v
+                    sources.append('displacement')
+        except: pass
+    cyls = car.get('cylinders') or car.get('engine_cylinders')
+    if cyls:
+        try:
+            v = int(float(str(cyls)))
+            if 4 <= v <= 16:
+                DATA['cylinders'][brand] = v
+                sources.append('cylinders')
+        except: pass
+    city = car.get('city_mpg') or car.get('fuel_economy_city')
+    hwy  = car.get('highway_mpg') or car.get('fuel_economy_highway')
+    if city and hwy:
+        try:
+            combined = round((float(str(city)) + float(str(hwy))) / 2)
+            if 5 < combined < 100:
+                DATA['mpg'][brand] = combined
+                sources.append('mpg')
+                DATA['co2'][brand] = max(50, int(8887 / combined))
+                sources.append('co2')
+        except: pass
+    _fetch_sources[brand] = sources
+
+def _wiki_fetch(brand):
+    hdrs = {'User-Agent':'CarX-Dashboard/2.0 (educational)'}
+    with urllib.request.urlopen(
+            urllib.request.Request(WIKI_BASE+urllib.parse.quote(WIKI_TITLES[brand]),headers=hdrs),timeout=8) as r:
+        ext = json.loads(r.read().decode()).get('extract','')
+    parse_url = (WIKI_PARSE+'?action=query&prop=revisions&rvprop=content&format=json&titles='
+                 +urllib.parse.quote(WIKI_TITLES[brand])+'&rvsection=0')
+    with urllib.request.urlopen(urllib.request.Request(parse_url,headers=hdrs),timeout=8) as r2:
+        pages = json.loads(r2.read().decode()).get('query',{}).get('pages',{})
+    wt = next((p['revisions'][0].get('*','') for p in pages.values() if p.get('revisions')),'')
+    hp  = _parse_first(ext,_HP_P)  or _parse_first(wt,_HP_P)
+    spd = _parse_first(ext,_SPD_P) or _parse_first(wt,_SPD_P)
+    acc = _parse_first(ext,_ACCEL_P) or _parse_first(wt,_ACCEL_P)
+    wiki_src = []
+    if hp  and 200<hp<2500  and 'hp' not in _fetch_sources.get(brand,[]):
+        DATA['hp'][brand]=int(hp); wiki_src.append('hp(wiki)')
+    if spd and 200<spd<600:
+        DATA['top_speed'][brand]=int(spd); wiki_src.append('top_speed(wiki)')
+    if acc and 1.5<acc<6.0:
+        DATA['accel'][brand]=round(acc,1); wiki_src.append('accel(wiki)')
+    if wiki_src:
+        _fetch_sources.setdefault(brand,[]).extend(wiki_src)
+
+def _fetch_brand(brand):
+    ninja_ok = False
+    try:
+        _ninja_fetch(brand)
+        ninja_ok = True
+    except: pass
+    try:
+        _wiki_fetch(brand)
+        wiki_ok = True
+    except: wiki_ok = False
+    _fetch_status[brand] = 'ninja+wiki' if ninja_ok and wiki_ok else ('ninja' if ninja_ok else ('wiki' if wiki_ok else 'offline'))
+
+def fetch_all_live(cb):
+    ts=[threading.Thread(target=_fetch_brand,args=(b,),daemon=True) for b in BRANDS]
+    for t in ts: t.start()
+    for t in ts: t.join(timeout=14)
+    cb()
+
+BG='#07080d'; PANEL='#0d0f18'; CARD='#10131f'; BORDER='#1e2338'
+TEXT='#dde2ff'; SUBTEXT='#5a6080'; TICKC='#3a4060'; MPL_GRID='#1a1e30'
+
+FT  = ('Georgia',22,'bold')
+FH  = ('Georgia',15,'bold')
+FM  = ('Courier New',10)
+FMS = ('Courier New',9)
+
+plt.rcParams.update({
+    'figure.facecolor':PANEL,'axes.facecolor':PANEL,'axes.edgecolor':BORDER,
+    'axes.labelcolor':SUBTEXT,'xtick.color':TICKC,'ytick.color':TICKC,
+    'text.color':TEXT,'font.family':'monospace','font.size':9,'axes.grid':False,
+})
+
+def styled_ax(ax, right=False):
+    ax.set_facecolor(PANEL)
+    ax.spines['top'].set_visible(False)
+    ax.spines['right'].set_visible(right)
+    if right: ax.spines['right'].set_color(BORDER)
+    ax.spines['left'].set_color(BORDER)
+    ax.spines['bottom'].set_color(BORDER)
+    ax.tick_params(colors=TICKC,labelsize=9)
+    ax.grid(False)
+
+def add_tooltip(fig, ax, scatter_pts=None, bar_pts=None, barh_pts=None,
+                line_pts=None, lollipop_pts=None):
+    annot = ax.annotate('', xy=(0,0), xytext=(12,12), textcoords='offset points',
+                        bbox=dict(boxstyle='round,pad=0.5',fc=PANEL,ec=BORDER,lw=1.2),
+                        fontsize=9, color=TEXT, fontfamily='monospace', zorder=20)
+    annot.set_visible(False)
+    def on_move(event):
+        if event.inaxes != ax:
+            annot.set_visible(False); fig.canvas.draw_idle(); return
+        hit = False
+        if scatter_pts:
+            for pts, labels in scatter_pts:
+                cont, ind = pts.contains(event)
+                if cont:
+                    i = ind['ind'][0]
+                    annot.xy = pts.get_offsets()[i]
+                    annot.set_text(labels[i]); annot.set_visible(True)
+                    fig.canvas.draw_idle(); hit=True; break
+        if not hit and bar_pts:
+            for bars, labels in bar_pts:
+                for bar, lbl in zip(bars, labels):
+                    if bar.contains(event)[0]:
+                        annot.xy=(bar.get_x()+bar.get_width()/2, bar.get_height())
+                        annot.set_text(lbl); annot.set_visible(True)
+                        fig.canvas.draw_idle(); hit=True; break
+                if hit: break
+        if not hit and barh_pts:
+            for bars, labels in barh_pts:
+                for bar, lbl in zip(bars, labels):
+                    if bar.contains(event)[0]:
+                        annot.xy=(bar.get_width(), bar.get_y()+bar.get_height()/2)
+                        annot.set_text(lbl); annot.set_visible(True)
+                        fig.canvas.draw_idle(); hit=True; break
+                if hit: break
+        if not hit and line_pts:
+            for xs, ys, labels in line_pts:
+                for xi, yi, lbl in zip(xs, ys, labels):
+                    rng = max(ys)-min(ys)+1
+                    if abs(event.xdata-xi)<0.3 and abs(event.ydata-yi)<rng*0.12:
+                        annot.xy=(xi,yi); annot.set_text(lbl); annot.set_visible(True)
+                        fig.canvas.draw_idle(); hit=True; break
+                if hit: break
+        if not hit and lollipop_pts:
+            for xs, ys, labels in lollipop_pts:
+                for xi, yi, lbl in zip(xs, ys, labels):
+                    rng = max(ys)-min(ys)+1
+                    if abs(event.xdata-xi)<0.3 and abs(event.ydata-yi)<rng*0.15:
+                        annot.xy=(xi,yi); annot.set_text(lbl); annot.set_visible(True)
+                        fig.canvas.draw_idle(); hit=True; break
+                if hit: break
+        if not hit and annot.get_visible():
+            annot.set_visible(False); fig.canvas.draw_idle()
+    fig.canvas.mpl_connect('motion_notify_event', on_move)
+
+
+class CarXDashboard:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("CarX - Hypercar Analysis Platform")
+        self.root.configure(bg=BG)
+        self.root.geometry("1340x840")
+        self.root.minsize(1100,720)
+        self.pages = {}
+        self._status_var = tk.StringVar(value="Fetching live data: API Ninjas + Wikipedia...")
+        self._build_ui()
+        self._show_page('overview')
+        threading.Thread(target=fetch_all_live,args=(self._on_data_ready,),daemon=True).start()
+
+    def _build_ui(self):
+        self.root.columnconfigure(1,weight=1)
+        self.root.rowconfigure(0,weight=1); self.root.rowconfigure(1,weight=0)
+        sb=tk.Frame(self.root,bg=PANEL,height=22)
+        sb.grid(row=1,column=0,columnspan=2,sticky='ew')
+        tk.Label(sb,textvariable=self._status_var,bg=PANEL,fg=SUBTEXT,font=FMS,anchor='w',padx=10).pack(side='left')
+        tk.Label(sb,text="Sources: api.api-ninjas.com/v1/cars  +  en.wikipedia.org/api/rest_v1",
+                 bg=PANEL,fg=TICKC,font=FMS,anchor='e',padx=10).pack(side='right')
+        self._build_sidebar()
+        self.content=tk.Frame(self.root,bg=BG)
+        self.content.grid(row=0,column=1,sticky='nsew')
+        self.content.columnconfigure(0,weight=1); self.content.rowconfigure(0,weight=1)
+        for fn in [self._build_page_overview,self._build_page_performance,
+                   self._build_page_sales,self._build_page_speed,
+                   self._build_page_efficiency,self._build_page_dna]:
+            fn()
+
+    def _build_sidebar(self):
+        sb=tk.Frame(self.root,bg=PANEL,width=230)
+        sb.grid(row=0,column=0,sticky='ns'); sb.grid_propagate(False)
+        sb.columnconfigure(0,weight=1)
+        tk.Label(sb,text="CARX",bg=PANEL,fg=TEXT,font=FT,anchor='w',padx=16).grid(row=0,column=0,sticky='ew',pady=(18,0))
+        tk.Label(sb,text="ANALYSIS PLATFORM  v2",bg=PANEL,fg=SUBTEXT,font=FMS,anchor='w',padx=16).grid(row=1,column=0,sticky='ew',pady=(0,10))
+        tk.Frame(sb,bg=BORDER,height=1).grid(row=2,column=0,sticky='ew')
+        ex_f=tk.Frame(sb,bg=PANEL); ex_f.grid(row=3,column=0,sticky='ew',padx=14,pady=(10,4))
+        tk.Label(ex_f,text="EXCLUSIVE  (ultra-limited)",bg=PANEL,fg=GROUP_COLOR['Exclusive'],
+                 font=('Courier New',10,'bold')).pack(anchor='w')
+        for b in EXCLUSIVE:
+            row=tk.Frame(ex_f,bg=PANEL); row.pack(anchor='w',pady=3)
+            dot=tk.Canvas(row,width=12,height=12,bg=PANEL,highlightthickness=0)
+            dot.pack(side='left',padx=(4,8)); dot.create_oval(1,1,11,11,fill=COLORS[b],outline='')
+            tk.Label(row,text="%s  %s"%(b,DATA['model'][b]),bg=PANEL,fg=SUBTEXT,font=FM).pack(side='left')
+        tk.Frame(sb,bg=BORDER,height=1).grid(row=4,column=0,sticky='ew',padx=14)
+        cm_f=tk.Frame(sb,bg=PANEL); cm_f.grid(row=5,column=0,sticky='ew',padx=14,pady=(6,4))
+        tk.Label(cm_f,text="COMMERCIAL  (high-volume)",bg=PANEL,fg=GROUP_COLOR['Commercial'],
+                 font=('Courier New',10,'bold')).pack(anchor='w')
+        for b in COMMERCIAL:
+            row=tk.Frame(cm_f,bg=PANEL); row.pack(anchor='w',pady=3)
+            dot=tk.Canvas(row,width=12,height=12,bg=PANEL,highlightthickness=0)
+            dot.pack(side='left',padx=(4,8)); dot.create_oval(1,1,11,11,fill=COLORS[b],outline='')
+            tk.Label(row,text="%s  %s"%(b,DATA['model'][b]),bg=PANEL,fg=SUBTEXT,font=FM).pack(side='left')
+        tk.Frame(sb,bg=BORDER,height=1).grid(row=6,column=0,sticky='ew')
+        nav=tk.Frame(sb,bg=PANEL); nav.grid(row=7,column=0,sticky='ew')
+        self.nav_btns={}
+        for pid,label in [('overview','  Overview'),('performance','  Power & Performance'),
+                           ('sales','  Sales & Market'),('speed','  Speed Analysis'),
+                           ('efficiency','  Fuel & Efficiency'),('dna','  Brand DNA')]:
+            btn=tk.Button(nav,text=label,anchor='w',bg=PANEL,fg=SUBTEXT,font=FM,
+                          relief='flat',bd=0,padx=16,pady=9,
+                          activebackground=BORDER,activeforeground=TEXT,cursor='hand2',
+                          command=lambda p=pid:self._show_page(p))
+            btn.pack(fill='x'); self.nav_btns[pid]=btn
+        tk.Label(sb,text="API Ninjas + Wikipedia REST API",bg=PANEL,fg=TICKC,
+                 font=FMS,justify='left',anchor='w',padx=14).grid(row=8,column=0,sticky='sw',pady=10)
+        sb.rowconfigure(7,weight=1)
+
+    def _card(self,parent,title=None,subtitle=None,row=0,col=0,rowspan=1,colspan=1,sticky='nsew',padx=5,pady=5):
+        outer=tk.Frame(parent,bg=CARD,highlightbackground=BORDER,highlightthickness=1)
+        outer.grid(row=row,column=col,rowspan=rowspan,columnspan=colspan,sticky=sticky,padx=padx,pady=pady)
+        outer.columnconfigure(0,weight=1); outer.rowconfigure(99,weight=1)
+        r=0
+        if title:
+            tk.Label(outer,text=title,bg=CARD,fg=TEXT,font=('Georgia',11,'bold'),
+                     anchor='w',padx=14,pady=8).grid(row=r,column=0,sticky='ew'); r+=1
+        if subtitle:
+            tk.Label(outer,text=subtitle,bg=CARD,fg=SUBTEXT,font=FMS,
+                     anchor='w',padx=14,pady=2).grid(row=r,column=0,sticky='ew')
+        return outer
+
+    def _metric(self,parent,label,value,brand_name,color,row=0,col=0):
+        f=tk.Frame(parent,bg=CARD,highlightbackground=BORDER,highlightthickness=1)
+        f.grid(row=row,column=col,sticky='nsew',padx=5,pady=5)
+        tk.Label(f,text=label,bg=CARD,fg=SUBTEXT,font=FMS,anchor='w',padx=12,pady=6).pack(anchor='w')
+        tk.Label(f,text=value,bg=CARD,fg=color,font=('Georgia',20,'bold'),anchor='w',padx=12).pack(anchor='w')
+        tk.Label(f,text=brand_name,bg=CARD,fg=SUBTEXT,font=FMS,anchor='w',padx=12,pady=6).pack(anchor='w')
+
+    def _embed(self,fig,parent,row=99,col=0,colspan=1):
+        canvas=FigureCanvasTkAgg(fig,master=parent); canvas.draw()
+        w=canvas.get_tk_widget(); w.configure(bg=CARD,highlightthickness=0)
+        w.grid(row=row,column=col,columnspan=colspan,sticky='nsew',padx=4,pady=4)
+        return canvas
+
+    def _page_frame(self,name):
+        f=tk.Frame(self.content,bg=BG)
+        f.columnconfigure(0,weight=1); f.rowconfigure(0,weight=1)
+        self.pages[name]=f; return f
+
+    def _page_header(self,parent,title,subtitle,colspan=1):
+        hdr=tk.Frame(parent,bg=BG)
+        hdr.grid(row=0,column=0,columnspan=colspan,sticky='ew',padx=16,pady=(14,0))
+        tk.Label(hdr,text=title,bg=BG,fg=TEXT,font=FH).pack(anchor='w')
+        tk.Label(hdr,text=subtitle,bg=BG,fg=SUBTEXT,font=FMS).pack(anchor='w')
+
+    def _group_label_bar(self,parent,colspan=1):
+        f=tk.Frame(parent,bg=BG)
+        f.grid(row=1,column=0,columnspan=colspan,sticky='ew',padx=20,pady=(6,0))
+        tk.Label(f,text="EXCLUSIVE",bg=BG,fg=GROUP_COLOR['Exclusive'],font=('Georgia',9,'bold')).pack(side='left',padx=(0,20))
+        tk.Label(f,text="Koenigsegg - Pagani - Bugatti",bg=BG,fg=SUBTEXT,font=FMS).pack(side='left',padx=(0,30))
+        tk.Label(f,text="COMMERCIAL",bg=BG,fg=GROUP_COLOR['Commercial'],font=('Georgia',9,'bold')).pack(side='left',padx=(0,12))
+        tk.Label(f,text="Ferrari - Lamborghini",bg=BG,fg=SUBTEXT,font=FMS).pack(side='left')
+        return 2
+
+    def _on_data_ready(self):
+        summary = []
+        for b in BRANDS:
+            st = _fetch_status.get(b,'offline')
+            src = _fetch_sources.get(b,[])
+            summary.append("%s:%s(%s)"%(b[:3],st,','.join(src) if src else 'fallback'))
+        self.root.after(0,lambda:self._status_var.set(
+            "Live data fetched  |  " + "  ".join(summary)))
+
+    def _build_page_overview(self):
+        p=self._page_frame('overview'); p.columnconfigure(0,weight=1)
+        self._page_header(p,"Hypercar Overview","At-a-glance comparison  -  exclusive ultra-limited vs commercial high-volume")
+        next_row=self._group_label_bar(p)
+        kpis=tk.Frame(p,bg=BG); kpis.grid(row=next_row,column=0,sticky='ew',padx=10,pady=6)
+        for i in range(3): kpis.columnconfigure(i,weight=1)
+        self._metric(kpis,"Fastest top speed","440 km/h","Bugatti Chiron SS",COLORS['Bugatti'],row=0,col=0)
+        self._metric(kpis,"Most powerful (E85)","1,600 hp","Koenigsegg Jesko",COLORS['Koenigsegg'],row=0,col=1)
+        self._metric(kpis,"Quickest 0-100 km/h","2.3 s","Ferrari SF90 XX Stradale",COLORS['Ferrari'],row=0,col=2)
+        card=self._card(p,"Price ($K USD) vs Horsepower  -  bubble size proportional to annual units",
+                        "Source: API Ninjas /v1/cars  +  Wikipedia REST API  +  manufacturer annual reports",
+                        row=next_row+1,col=0)
+        card.rowconfigure(99,weight=1)
+        fig,ax=plt.subplots(figsize=(9,3.6)); fig.patch.set_facecolor(PANEL)
+        sc_list=[]
+        for b in BRANDS:
+            px=DATA['price'][b]; py=DATA['hp'][b]
+            area=max(80,min(1800,DATA['units'][b]*0.12))
+            sc=ax.scatter(px,py,s=area,c=[COLORS_A[b]],edgecolors=COLORS[b],linewidths=1.8,zorder=5)
+            sc_list.append((sc,["  %s\n  $%dK  -  %dhp\n  %d units/yr"%(b,px,py,DATA['units'][b])]))
+            ax.annotate(b,(px,py),textcoords='offset points',xytext=(0,12),
+                        ha='center',fontsize=7.5,color=TEXT,fontfamily='monospace')
+        ax.text(3400,420,'EXCLUSIVE',fontsize=8,color=GROUP_COLOR['Exclusive'],fontfamily='monospace',style='italic',ha='center')
+        ax.text(680,400,'COMMERCIAL',fontsize=8,color=GROUP_COLOR['Commercial'],fontfamily='monospace',style='italic',ha='center')
+        ax.set_xlabel("Price ($K USD)",fontsize=8,color=SUBTEXT)
+        ax.set_ylabel("Horsepower (hp)",fontsize=8,color=SUBTEXT)
+        ax.xaxis.set_major_formatter(plt.FuncFormatter(lambda x,_:'$%dK'%int(x)))
+        styled_ax(ax); fig.tight_layout(pad=1.2)
+        self._embed(fig,card,row=99)
+        add_tooltip(fig,ax,scatter_pts=sc_list)
+        p.rowconfigure(next_row+1,weight=1)
+
+    def _build_page_performance(self):
+        p=self._page_frame('performance'); p.columnconfigure(0,weight=1)
+        self._page_header(p,"Power & Performance","hp and torque from API Ninjas /v1/cars  -  accel from Wikipedia wikitext")
+        next_row=self._group_label_bar(p)
+        card1=self._card(p,"Horsepower vs Torque (Nm) - grouped bars",
+                         "API Ninjas: horsepower, torque fields  |  fallback: manufacturer specs",
+                         row=next_row,col=0)
+        card1.rowconfigure(99,weight=1)
+        fig1,ax1=plt.subplots(figsize=(9,2.8)); fig1.patch.set_facecolor(PANEL)
+        x=np.arange(len(BRANDS)); w=0.36
+        bars_hp=ax1.bar(x-w/2,[DATA['hp'][b] for b in BRANDS],width=w,
+                        color=[COLORS[b] for b in BRANDS],linewidth=0,zorder=3)
+        bars_tq=ax1.bar(x+w/2,[DATA['torque'][b] for b in BRANDS],width=w,
+                        color=[COLORS_A[b] for b in BRANDS],
+                        edgecolor=[COLORS[b] for b in BRANDS],linewidth=1.2,zorder=3)
+        ax1.set_xticks(x); ax1.set_xticklabels(BRANDS,fontsize=9)
+        mid=(x[len(EXCLUSIVE)-1]+x[len(EXCLUSIVE)])/2
+        ax1.axvline(mid,color=BORDER,linewidth=1.5,linestyle='--',alpha=0.8)
+        ymax1=max(DATA['hp'].values())*1.12
+        ax1.text(mid-0.7,ymax1*0.97,'EXCLUSIVE',ha='center',va='top',fontsize=7,
+                 color=GROUP_COLOR['Exclusive'],fontfamily='monospace',style='italic')
+        ax1.text(mid+0.7,ymax1*0.97,'COMMERCIAL',ha='center',va='top',fontsize=7,
+                 color=GROUP_COLOR['Commercial'],fontfamily='monospace',style='italic')
+        ax1.legend(handles=[mpatches.Patch(color=COLORS['Koenigsegg'],label='Horsepower (hp)'),
+                             mpatches.Patch(facecolor=COLORS_A['Koenigsegg'],
+                                            edgecolor=COLORS['Koenigsegg'],linewidth=1.2,label='Torque (Nm)')],
+                   loc='upper right',framealpha=0,fontsize=9,labelcolor=TEXT)
+        styled_ax(ax1); fig1.tight_layout(pad=1.2); self._embed(fig1,card1,row=99)
+        add_tooltip(fig1,ax1,
+                    bar_pts=[(bars_hp,["  %s\n  %dhp"%(b,DATA['hp'][b]) for b in BRANDS]),
+                             (bars_tq,["  %s\n  %dNm"%(b,DATA['torque'][b]) for b in BRANDS])])
+        card2=self._card(p,"0-100 km/h Acceleration (s) - sorted best to worst",
+                         "Wikipedia wikitext parse  |  fallback: manufacturer specs",
+                         row=next_row+1,col=0)
+        card2.rowconfigure(99,weight=1)
+        fig2,ax2=plt.subplots(figsize=(9,2.2)); fig2.patch.set_facecolor(PANEL)
+        sb=sorted(BRANDS,key=lambda b:DATA['accel'][b]); ya=np.arange(len(sb))
+        bars2=ax2.barh(ya,[DATA['accel'][b] for b in sb],
+                       color=[COLORS_A[b] for b in sb],edgecolor=[COLORS[b] for b in sb],
+                       linewidth=1.2,height=0.55)
+        for bar,b in zip(bars2,sb):
+            ax2.text(bar.get_width()+0.02,bar.get_y()+bar.get_height()/2,
+                     '%.1fs'%DATA['accel'][b],va='center',fontsize=9,color=COLORS[b],fontfamily='monospace')
+        ax2.set_yticks(ya); ax2.set_yticklabels(sb,fontsize=9)
+        ax2.set_xlabel('seconds',fontsize=8,color=SUBTEXT); ax2.set_xlim(2.1,3.2)
+        styled_ax(ax2); fig2.tight_layout(pad=1.2); self._embed(fig2,card2,row=99)
+        add_tooltip(fig2,ax2,barh_pts=[(bars2,["  %s\n  %.1fs 0-100"%(b,DATA['accel'][b]) for b in sb])])
+        p.rowconfigure(next_row,weight=2); p.rowconfigure(next_row+1,weight=1)
+
+    def _build_page_sales(self):
+        p=self._page_frame('sales')
+        p.columnconfigure(0,weight=1); p.columnconfigure(1,weight=1)
+        self._page_header(p,"Sales & Market","Exclusive ultra-limited vs Commercial high-volume  -  2023 annual figures",colspan=2)
+        card1=self._card(p,"Annual units delivered (2023)  -  separate Y-axes",
+                         "Left=Exclusive scale  -  Right=Commercial scale  |  Sources: manufacturer annual reports",
+                         row=2,col=0,colspan=2)
+        card1.rowconfigure(99,weight=1)
+        fig1,ax_ex=plt.subplots(figsize=(9,2.8)); fig1.patch.set_facecolor(PANEL)
+        ax_cm=ax_ex.twinx()
+        x_ex=np.arange(len(EXCLUSIVE)); x_cm=np.arange(len(COMMERCIAL))+len(EXCLUSIVE)+0.8
+        bars_ex=ax_ex.bar(x_ex,[DATA['units'][b] for b in EXCLUSIVE],color=[COLORS[b] for b in EXCLUSIVE],linewidth=0,width=0.55,zorder=3)
+        bars_cm=ax_cm.bar(x_cm,[DATA['units'][b] for b in COMMERCIAL],color=[COLORS[b] for b in COMMERCIAL],linewidth=0,width=0.55,zorder=3)
+        for bar,b in zip(bars_ex,EXCLUSIVE):
+            ax_ex.text(bar.get_x()+bar.get_width()/2,bar.get_height()+8,'%d'%DATA['units'][b],
+                       ha='center',fontsize=8,color=COLORS[b],fontfamily='monospace')
+        for bar,b in zip(bars_cm,COMMERCIAL):
+            ax_cm.text(bar.get_x()+bar.get_width()/2,bar.get_height()+80,'{:,}'.format(DATA['units'][b]),
+                       ha='center',fontsize=8,color=COLORS[b],fontfamily='monospace')
+        ax_ex.set_xticks(list(x_ex)+list(x_cm)); ax_ex.set_xticklabels(BRANDS,fontsize=9)
+        ax_ex.set_ylabel('Units (Exclusive)',fontsize=8,color=GROUP_COLOR['Exclusive'])
+        ax_cm.set_ylabel('Units (Commercial)',fontsize=8,color=GROUP_COLOR['Commercial'])
+        ax_ex.tick_params(axis='y',colors=GROUP_COLOR['Exclusive'],labelsize=8)
+        ax_cm.tick_params(axis='y',colors=GROUP_COLOR['Commercial'],labelsize=8)
+        sep_x=(x_ex[-1]+x_cm[0])/2
+        ax_ex.axvline(sep_x,color=BORDER,linewidth=1.5,linestyle='--',alpha=0.9)
+        ymax_ex=ax_ex.get_ylim()[1]
+        ax_ex.text(sep_x-0.9,ymax_ex*0.93,'EXCLUSIVE',ha='center',fontsize=7,
+                   color=GROUP_COLOR['Exclusive'],fontfamily='monospace',style='italic')
+        ax_ex.text(sep_x+0.9,ymax_ex*0.93,'COMMERCIAL',ha='center',fontsize=7,
+                   color=GROUP_COLOR['Commercial'],fontfamily='monospace',style='italic')
+        for sp in list(ax_ex.spines.values())+list(ax_cm.spines.values()): sp.set_color(BORDER)
+        ax_ex.spines['top'].set_visible(False); ax_ex.set_facecolor(PANEL)
+        ax_ex.grid(False); ax_cm.grid(False); ax_ex.tick_params(colors=TICKC,labelsize=8)
+        fig1.tight_layout(pad=1.2); self._embed(fig1,card1,row=99)
+        add_tooltip(fig1,ax_ex,
+                    bar_pts=[(bars_ex,["  %s\n  %d units/yr"%(b,DATA['units'][b]) for b in EXCLUSIVE]),
+                             (bars_cm,["  %s\n  %s units/yr"%(b,'{:,}'.format(DATA['units'][b])) for b in COMMERCIAL])])
+        card2=self._card(p,"Revenue $M (2023)  -  log scale",
+                         "ir.ferrari.com - Audi Group 2023 - estimated others",row=3,col=0)
+        card2.rowconfigure(99,weight=1)
+        fig2,ax2=plt.subplots(figsize=(4.5,2.6)); fig2.patch.set_facecolor(PANEL)
+        x2=np.arange(len(BRANDS))
+        bars2=ax2.bar(x2,[DATA['revenue'][b] for b in BRANDS],
+                      color=[COLORS_A[b] for b in BRANDS],edgecolor=[COLORS[b] for b in BRANDS],
+                      linewidth=1.2,width=0.6)
+        ax2.set_yscale('log'); ax2.set_xticks(x2); ax2.set_xticklabels([b[:5] for b in BRANDS],fontsize=9)
+        ax2.set_ylabel('$M (log)',fontsize=8,color=SUBTEXT)
+        for bar,b in zip(bars2,BRANDS):
+            ax2.text(bar.get_x()+bar.get_width()/2,bar.get_height()*1.15,'$%dM'%DATA['revenue'][b],
+                     ha='center',fontsize=7,color=COLORS[b],fontfamily='monospace')
+        ax2.axvline((x2[len(EXCLUSIVE)-1]+x2[len(EXCLUSIVE)])/2,color=BORDER,linewidth=1.2,linestyle='--',alpha=0.8)
+        styled_ax(ax2); fig2.tight_layout(pad=1.2); self._embed(fig2,card2,row=99)
+        add_tooltip(fig2,ax2,bar_pts=[(bars2,["  %s\n  $%dM revenue"%(b,DATA['revenue'][b]) for b in BRANDS])])
+        card3=self._card(p,"Flagship price ($K USD)",row=3,col=1)
+        card3.rowconfigure(99,weight=1)
+        fig3,ax3=plt.subplots(figsize=(4.5,2.6)); fig3.patch.set_facecolor(PANEL)
+        ps=sorted(BRANDS,key=lambda b:DATA['price'][b],reverse=True); yp=np.arange(len(ps))
+        bars3=ax3.barh(yp,[DATA['price'][b] for b in ps],
+                       color=[COLORS_A[b] for b in ps],edgecolor=[COLORS[b] for b in ps],
+                       linewidth=1.2,height=0.55)
+        for bar,b in zip(bars3,ps):
+            ax3.text(bar.get_width()+30,bar.get_y()+bar.get_height()/2,
+                     '$%dK'%DATA['price'][b],va='center',fontsize=8,color=COLORS[b],fontfamily='monospace')
+        ax3.set_yticks(yp); ax3.set_yticklabels(ps,fontsize=9)
+        ax3.xaxis.set_major_formatter(plt.FuncFormatter(lambda v,_:'$%dK'%int(v)))
+        styled_ax(ax3); fig3.tight_layout(pad=1.2); self._embed(fig3,card3,row=99)
+        add_tooltip(fig3,ax3,barh_pts=[(bars3,["  %s\n  $%dK"%(b,DATA['price'][b]) for b in ps])])
+        p.rowconfigure(2,weight=2); p.rowconfigure(3,weight=2)
+
+    def _build_page_speed(self):
+        p=self._page_frame('speed')
+        p.columnconfigure(0,weight=1); p.columnconfigure(1,weight=1)
+        self._page_header(p,"Speed Analysis","Top speed from Wikipedia wikitext  -  lap times and drag from manufacturer specs",colspan=2)
+        next_row=self._group_label_bar(p,colspan=2)
+        card1=self._card(p,"Top speed (km/h) - bar to 500 km/h ceiling",row=next_row,col=0,colspan=2)
+        card1.rowconfigure(99,weight=1)
+        fig1,ax1=plt.subplots(figsize=(9,2.4)); fig1.patch.set_facecolor(PANEL)
+        x1=np.arange(len(BRANDS))
+        bars_spd=ax1.bar(x1,[DATA['top_speed'][b] for b in BRANDS],
+                         color=[COLORS[b] for b in BRANDS],linewidth=0,width=0.6,zorder=3)
+        ax1.bar(x1,[500-DATA['top_speed'][b] for b in BRANDS],
+                bottom=[DATA['top_speed'][b] for b in BRANDS],
+                color=MPL_GRID,linewidth=0,width=0.6,zorder=2)
+        for i,b in enumerate(BRANDS):
+            ax1.text(i,DATA['top_speed'][b]+6,'%d'%DATA['top_speed'][b],
+                     ha='center',fontsize=9,color=COLORS[b],fontfamily='monospace')
+        ax1.set_xticks(x1); ax1.set_xticklabels(BRANDS,fontsize=9); ax1.set_ylim(0,520)
+        ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda v,_:'%d km/h'%int(v)))
+        ax1.axvline((x1[len(EXCLUSIVE)-1]+x1[len(EXCLUSIVE)])/2,color=BORDER,linewidth=1.5,linestyle='--',alpha=0.8)
+        styled_ax(ax1); fig1.tight_layout(pad=1.2); self._embed(fig1,card1,row=99)
+        add_tooltip(fig1,ax1,bar_pts=[(bars_spd,["  %s\n  %d km/h top speed"%(b,DATA['top_speed'][b]) for b in BRANDS])])
+        card2=self._card(p,"Track lap (Nurburgring approx.) - lower is better",row=next_row+1,col=0)
+        card2.rowconfigure(99,weight=1)
+        fig2,ax2=plt.subplots(figsize=(4.5,2.4)); fig2.patch.set_facecolor(PANEL)
+        ls=sorted(BRANDS,key=lambda b:DATA['laptime'][b]); yl=np.arange(len(ls))
+        bars_lap=ax2.barh(yl,[DATA['laptime'][b] for b in ls],
+                          color=[COLORS_A[b] for b in ls],edgecolor=[COLORS[b] for b in ls],
+                          linewidth=1.2,height=0.55)
+        ax2.set_yticks(yl); ax2.set_yticklabels(ls,fontsize=9); ax2.set_xlim(6.1,6.75)
+        ax2.xaxis.set_major_formatter(plt.FuncFormatter(lambda v,_:'%.2fm'%v))
+        styled_ax(ax2); fig2.tight_layout(pad=1.2); self._embed(fig2,card2,row=99)
+        add_tooltip(fig2,ax2,barh_pts=[(bars_lap,["  %s\n  %.2f min Nurburgring"%(b,DATA['laptime'][b]) for b in ls])])
+        card3=self._card(p,"Drag coefficient (Cd) - lower = more aerodynamic",row=next_row+1,col=1)
+        card3.rowconfigure(99,weight=1)
+        fig3,ax3=plt.subplots(figsize=(4.5,2.4)); fig3.patch.set_facecolor(PANEL)
+        x3=np.arange(len(BRANDS))
+        bars_drag=ax3.bar(x3,[DATA['drag'][b] for b in BRANDS],
+                          color=[COLORS_A[b] for b in BRANDS],edgecolor=[COLORS[b] for b in BRANDS],
+                          linewidth=1.2,width=0.55)
+        ax3.set_xticks(x3); ax3.set_xticklabels([b[:4] for b in BRANDS],fontsize=9); ax3.set_ylim(0.26,0.38)
+        ax3.axvline((x3[len(EXCLUSIVE)-1]+x3[len(EXCLUSIVE)])/2,color=BORDER,linewidth=1.2,linestyle='--',alpha=0.8)
+        styled_ax(ax3); fig3.tight_layout(pad=1.2); self._embed(fig3,card3,row=99)
+        add_tooltip(fig3,ax3,bar_pts=[(bars_drag,["  %s\n  Cd %.3f"%(b,DATA['drag'][b]) for b in BRANDS])])
+        p.rowconfigure(next_row,weight=2); p.rowconfigure(next_row+1,weight=2)
+
+    def _build_page_efficiency(self):
+        p=self._page_frame('efficiency')
+        p.columnconfigure(0,weight=1); p.columnconfigure(1,weight=1)
+        self._page_header(p,"Fuel & Efficiency",
+                          "MPG and CO2 from API Ninjas city/highway mpg  -  displacement and cylinders from API Ninjas engine fields",
+                          colspan=2)
+        next_row=self._group_label_bar(p,colspan=2)
+        card1=self._card(p,"CO2 (g/km) vs MPG - dual axis",
+                         "API Ninjas: city_mpg + highway_mpg averaged  |  CO2 derived: 8887/combined_mpg",
+                         row=next_row,col=0,colspan=2)
+        card1.rowconfigure(99,weight=1)
+        fig1,ax_c=plt.subplots(figsize=(9,2.6)); ax_m=ax_c.twinx()
+        fig1.patch.set_facecolor(PANEL)
+        x4=np.arange(len(BRANDS))
+        ax_c.plot(x4,[DATA['co2'][b] for b in BRANDS],color='#e02200',linewidth=2,marker='o',markersize=6,zorder=4)
+        ax_c.fill_between(x4,[DATA['co2'][b] for b in BRANDS],alpha=0.12,color='#e02200')
+        ax_m.plot(x4,[DATA['mpg'][b] for b in BRANDS],color='#22c55e',linewidth=2,marker='^',markersize=6,linestyle='--',zorder=4)
+        ax_m.fill_between(x4,[DATA['mpg'][b] for b in BRANDS],alpha=0.08,color='#22c55e')
+        ax_c.set_xticks(x4); ax_c.set_xticklabels(BRANDS,fontsize=9)
+        ax_c.set_ylabel('CO2 g/km',color='#e02200',fontsize=8)
+        ax_m.set_ylabel('MPG',color='#22c55e',fontsize=8)
+        ax_c.tick_params(axis='y',colors='#e02200',labelsize=8)
+        ax_m.tick_params(axis='y',colors='#22c55e',labelsize=8)
+        ax_c.axvline((x4[len(EXCLUSIVE)-1]+x4[len(EXCLUSIVE)])/2,color=BORDER,linewidth=1.2,linestyle='--',alpha=0.8)
+        for sp in list(ax_c.spines.values())+list(ax_m.spines.values()): sp.set_color(BORDER)
+        ax_c.spines['top'].set_visible(False); ax_m.spines['top'].set_visible(False)
+        ax_c.set_facecolor(PANEL); ax_c.grid(False); ax_m.grid(False)
+        fig1.tight_layout(pad=1.2); self._embed(fig1,card1,row=99)
+        add_tooltip(fig1,ax_c,
+                    line_pts=[(x4.tolist(),[DATA['co2'][b] for b in BRANDS],
+                               ["  %s\n  %dg/km CO2\n  %d MPG"%(b,DATA['co2'][b],DATA['mpg'][b]) for b in BRANDS])])
+        card2=self._card(p,"Engine displacement (litres)",
+                         "API Ninjas: displacement field (converted cc->L where needed)",
+                         row=next_row+1,col=0)
+        card2.rowconfigure(99,weight=1)
+        fig2,ax_l=plt.subplots(figsize=(4.5,2.4)); fig2.patch.set_facecolor(PANEL)
+        x5=np.arange(len(BRANDS)); lx=[]; ly=[]
+        for i,b in enumerate(BRANDS):
+            v=DATA['displacement'][b]
+            ax_l.vlines(i,0,v,color=COLORS[b],linewidth=2.5,zorder=3)
+            ax_l.plot(i,v,'o',color=COLORS[b],markersize=10,zorder=4)
+            ax_l.text(i,v+0.2,'%.1fL'%v,ha='center',fontsize=9,color=TEXT,fontfamily='monospace')
+            lx.append(i); ly.append(v)
+        ax_l.axvline((x5[len(EXCLUSIVE)-1]+x5[len(EXCLUSIVE)])/2,color=BORDER,linewidth=1.2,linestyle='--',alpha=0.8)
+        ax_l.set_xticks(x5); ax_l.set_xticklabels([b[:4] for b in BRANDS],fontsize=9)
+        ax_l.set_ylim(0,10); ax_l.yaxis.set_major_formatter(plt.FuncFormatter(lambda v,_:'%.0fL'%v))
+        styled_ax(ax_l); fig2.tight_layout(pad=1.2); self._embed(fig2,card2,row=99)
+        add_tooltip(fig2,ax_l,lollipop_pts=[(lx,ly,["  %s\n  %.1fL  -  %d cyl"%(b,DATA['displacement'][b],DATA['cylinders'][b]) for b in BRANDS])])
+        card3=self._card(p,"Cylinder count - dot matrix (each square = 1 cyl)",
+                         "API Ninjas: cylinders field",
+                         row=next_row+1,col=1)
+        card3.rowconfigure(99,weight=1)
+        fig3,ax_d=plt.subplots(figsize=(4.5,2.4)); fig3.patch.set_facecolor(PANEL)
+        for ri,b in enumerate(BRANDS):
+            cyls=DATA['cylinders'][b]
+            for c in range(cyls): ax_d.plot(c,ri,'s',color=COLORS[b],markersize=9,zorder=3)
+            for c in range(cyls,16): ax_d.plot(c,ri,'s',color=BORDER,markersize=9,zorder=2)
+            ax_d.text(-1.0,ri,str(cyls),ha='right',va='center',fontsize=9,
+                      color=COLORS[b],fontfamily='monospace',fontweight='bold')
+        ax_d.set_xlim(-1.8,16.5); ax_d.set_ylim(-0.8,len(BRANDS)-0.2)
+        ax_d.set_yticks(range(len(BRANDS))); ax_d.set_yticklabels([b[:5] for b in BRANDS],fontsize=8,color=TEXT)
+        ax_d.set_xticks([])
+        for s in ['top','right','bottom']: ax_d.spines[s].set_visible(False)
+        ax_d.spines['left'].set_color(BORDER); ax_d.set_facecolor(PANEL)
+        ax_d.tick_params(colors=TICKC); ax_d.grid(False)
+        ax_d.axhline(len(EXCLUSIVE)-0.5,color=GROUP_COLOR['Commercial'],linewidth=1.2,linestyle='--',alpha=0.6)
+        fig3.tight_layout(pad=1.2); self._embed(fig3,card3,row=99)
+        p.rowconfigure(next_row,weight=3); p.rowconfigure(next_row+1,weight=2)
+
+    def _build_page_dna(self):
+        p=self._page_frame('dna')
+        p.columnconfigure(0,weight=1); p.columnconfigure(1,weight=1)
+        self._page_header(p,"Brand DNA","Click a brand  -  Speed / Power / Handling / Efficiency / Exclusivity / Models Sold",colspan=2)
+        btn_row=tk.Frame(p,bg=BG)
+        btn_row.grid(row=1,column=0,columnspan=2,sticky='ew',padx=10,pady=4)
+        self.radar_btns={}
+        tk.Label(btn_row,text="EXCLUSIVE:",bg=BG,fg=GROUP_COLOR['Exclusive'],font=('Georgia',9,'bold')).pack(side='left',padx=(4,8))
+        for b in EXCLUSIVE:
+            btn=tk.Button(btn_row,text=b,bg=CARD,fg=SUBTEXT,font=FM,relief='flat',bd=0,
+                          padx=10,pady=5,highlightthickness=1,highlightbackground=BORDER,
+                          activebackground=BORDER,activeforeground=TEXT,cursor='hand2',
+                          command=lambda brand=b:self._update_radar(brand))
+            btn.pack(side='left',padx=3); self.radar_btns[b]=btn
+        tk.Label(btn_row,text="  COMMERCIAL:",bg=BG,fg=GROUP_COLOR['Commercial'],font=('Georgia',9,'bold')).pack(side='left',padx=(20,8))
+        for b in COMMERCIAL:
+            btn=tk.Button(btn_row,text=b,bg=CARD,fg=SUBTEXT,font=FM,relief='flat',bd=0,
+                          padx=10,pady=5,highlightthickness=1,highlightbackground=BORDER,
+                          activebackground=BORDER,activeforeground=TEXT,cursor='hand2',
+                          command=lambda brand=b:self._update_radar(brand))
+            btn.pack(side='left',padx=3); self.radar_btns[b]=btn
+        card_r=self._card(p,row=2,col=0)
+        card_r.rowconfigure(99,weight=1); card_r.columnconfigure(0,weight=1)
+        self.radar_title=tk.Label(card_r,text="",bg=CARD,fg=TEXT,font=('Georgia',9,'bold'),anchor='w',padx=14,pady=6)
+        self.radar_title.grid(row=0,column=0,sticky='ew')
+        self.radar_fig,self.radar_ax=plt.subplots(figsize=(5,4),subplot_kw=dict(polar=True))
+        self.radar_fig.patch.set_facecolor(PANEL)
+        self.radar_canvas=self._embed(self.radar_fig,card_r,row=99)
+        card_h=self._card(p,"Heritage - years active since founding","Sorted by age - founding year labelled",row=2,col=1)
+        card_h.rowconfigure(99,weight=1)
+        fig_h,ax_h=plt.subplots(figsize=(5,4)); fig_h.patch.set_facecolor(PANEL)
+        sb2=sorted(BRANDS,key=lambda b:2024-DATA['founded'][b],reverse=True)
+        lx_h=[]; ly_h=[]; lbl_h=[]
+        for i,b in enumerate(sb2):
+            yrs=2024-DATA['founded'][b]
+            ax_h.vlines(i,0,yrs,color=COLORS[b],linewidth=2.5,zorder=3)
+            ax_h.plot(i,yrs,'D',color=COLORS[b],markersize=10,zorder=4)
+            ax_h.text(i,yrs+2,'%dyr'%yrs,ha='center',fontsize=9,color=TEXT,fontfamily='monospace')
+            ax_h.text(i,-8,'est.%d'%DATA['founded'][b],ha='center',fontsize=8,color=SUBTEXT,fontfamily='monospace')
+            grp='Exclusive' if b in EXCLUSIVE else 'Commercial'
+            ax_h.text(i,-14,'*' if grp=='Exclusive' else '+',ha='center',fontsize=8,color=GROUP_COLOR[grp])
+            lx_h.append(i); ly_h.append(yrs)
+            lbl_h.append("  %s\n  Founded %d\n  %d years active"%(b,DATA['founded'][b],yrs))
+        ax_h.set_xticks(range(len(sb2))); ax_h.set_xticklabels([b[:5] for b in sb2],fontsize=9)
+        ax_h.set_ylim(-20,130)
+        ax_h.yaxis.set_major_formatter(plt.FuncFormatter(lambda v,_:'%dyr'%int(v) if v>=0 else ''))
+        styled_ax(ax_h); fig_h.tight_layout(pad=1.6); self._embed(fig_h,card_h,row=99)
+        add_tooltip(fig_h,ax_h,lollipop_pts=[(lx_h,ly_h,lbl_h)])
+        p.rowconfigure(2,weight=1)
+        self._update_radar('Bugatti')
+
+    def _update_radar(self,brand):
+        for b,btn in self.radar_btns.items():
+            btn.config(bg=COLORS[brand] if b==brand else CARD,
+                       fg='white' if b==brand else SUBTEXT,
+                       highlightbackground=COLORS[brand] if b==brand else BORDER)
+        grp='Exclusive' if brand in EXCLUSIVE else 'Commercial'
+        self.radar_title.config(
+            text="%s  (%s)  -  %s  -  Speed/Power/Handling/Efficiency/Exclusivity/Models Sold"
+                 %(brand,DATA['model'][brand],grp),fg=COLORS[brand])
+        dims=['Speed','Power','Handling','Efficiency','Exclusivity','Models\nSold']
+        vals=DATA['dna'][brand]; N=len(dims)
+        angles=np.linspace(0,2*np.pi,N,endpoint=False).tolist()
+        vr=vals+[vals[0]]; ang=angles+[angles[0]]
+        ax=self.radar_ax; ax.cla()
+        ax.set_facecolor(PANEL)
+        ax.plot(ang,vr,color=COLORS[brand],linewidth=2.5,zorder=4)
+        ax.fill(ang,vr,color=COLORS_A[brand],zorder=3)
+        ax.plot(ang,vr,'o',color=COLORS[brand],markersize=6,zorder=5)
+        ax.set_ylim(0,100); ax.set_xticks(angles)
+        ax.set_xticklabels(dims,fontsize=9,color=TEXT,fontfamily='monospace')
+        ax.set_yticks([25,50,75,100])
+        ax.set_yticklabels(['25','50','75','100'],fontsize=7,color=TICKC)
+        ax.spines['polar'].set_color(BORDER)
+        ax.grid(color=BORDER,linewidth=0.5,alpha=0.3)
+        for angle,val in zip(angles,vals):
+            ax.text(angle,val+9,str(val),ha='center',va='center',
+                    fontsize=8,color=TEXT,fontfamily='monospace',fontweight='bold')
+        self.radar_fig.patch.set_facecolor(PANEL)
+        self.radar_canvas.draw()
+
+    def _show_page(self,page_id):
+        for f in self.pages.values(): f.grid_forget()
+        self.pages[page_id].grid(row=0,column=0,sticky='nsew')
+        for pid,btn in self.nav_btns.items():
+            btn.config(bg=BORDER if pid==page_id else PANEL,
+                       fg=TEXT   if pid==page_id else SUBTEXT)
+        self.content.columnconfigure(0,weight=1)
+        self.content.rowconfigure(0,weight=1)
+
+
+def main():
+    root=tk.Tk()
+    CarXDashboard(root)
+    root.mainloop()
+
+if __name__=='__main__':
+    main()
